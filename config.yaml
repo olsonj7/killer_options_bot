@@ -97,10 +97,14 @@ strategies:
     # The base weekly momentum trade. Only its scan cadence is set here; its
     # filters/exits come from the base (tier-adjusted) config sections below.
     scan_interval_minutes: 15
-    # Recovery mode (2026-11-24): CALLs were 1/6 (-$350) for this strategy
-    # while PUTs were 9/14 (+$518). Keep the stronger direction until 20 new
-    # gated trades establish otherwise.
-    allowed_sides: [put]
+    # Recovery mode (2026-11-24) kept PUTs only: CALLs were 1/6 (-$350) for this
+    # strategy while PUTs were 9/14 (+$518). Calls re-enabled 2026-12-04
+    # (paper-only forward test) because put-only + a unanimous-bearish index
+    # requirement meant the bot could only trade in clear downtrends and sat
+    # idle through every neutral/up tape. Calls are still gated by the SPY/QQQ
+    # regime check (an opposing index vetoes them), which is the gate the
+    # 11-24 note said to wait for. Re-evaluate after ~20 gated call trades.
+    allowed_sides: [call, put]
     # Shared with "weekly_reversion": both hold for about a week, so the bot
     # must never have one open a PUT while the other holds a CALL (or vice
     # versa) on the same underlying -- that's not a hedge, it's two opposing
@@ -109,6 +113,10 @@ strategies:
     # NOTE: this strategy's contract_filters come from the BASE contract_filters
     # section below (a per-profile block here is ignored for "default").
     limits:
+      # Own premium budget (fraction of account), above the 15% global: a
+      # 21-35 DTE SPY put costs ~$520-600 vs ~$300 at 7 DTE. At 25% of $2,200
+      # that is $550. Other strategies keep the global risk.max_trade_risk_pct.
+      max_trade_risk_pct: 0.25
       # One entry per underlying per day: without this, a stopped-out weekly
       # position could re-enter the same underlying same-day and chase the
       # whipsaw (observed live: 3 QQQ puts opened/closed in a single session).
@@ -119,10 +127,12 @@ strategies:
     # Uses the INTRADAY momentum signal: a same-day option should be traded off
     # same-day price action, not stale daily closes.
     signal: intraday_momentum
-    # Recovery mode (2026-11-24): CALLs were 0/7 (-$619) while PUTs were 8/11
-    # (+$570). Re-enable calls only after the completed-bar + regime gate has a
-    # 20-trade sample with positive expectancy.
-    allowed_sides: [put]
+    # Recovery mode (2026-11-24) kept PUTs only: CALLs were 0/7 (-$619) while
+    # PUTs were 8/11 (+$570) -- but that sample predates the completed-bar +
+    # index-regime gate. Calls re-enabled 2026-12-04 (paper-only forward test)
+    # so the strategy isn't idle in neutral/up tapes; the regime gate vetoes a
+    # call whenever SPY/QQQ lean bearish. Re-evaluate after ~20 gated trades.
+    allowed_sides: [call, put]
     # Fast-moving, same-day expiry: hunt for entries every couple of minutes.
     scan_interval_minutes: 2
     # Shared with "reversal_0dte": both are same-day/0DTE cadence, so the bot
@@ -141,6 +151,10 @@ strategies:
       # 0-1 DTE quoted IV isn't comparable to 20-day realized vol.
       max_iv_hv_ratio: 0
     exits:
+      # Base-exit settings introduced for weekly momentum (trailing ride,
+      # single-contract trims) are pinned off here so this strategy is unchanged.
+      trail_pct: 0
+      trim_exits_single: true
       # Long-premium 0DTE is structurally LOW win rate (~35-45%): theta bleeds
       # every minute and you need a fast directional move. The edge, if any,
       # comes from big winners + banking partial profit early, NOT a high hit
@@ -187,6 +201,8 @@ strategies:
       max_delta: 0.55
       max_spread_pct: 0.15
     exits:
+      trail_pct: 0
+      trim_exits_single: true
       profit_target_pct: 0.40
       stop_loss_pct: 0.30
       max_holding_days: 4
@@ -213,6 +229,8 @@ strategies:
       max_delta: 0.55
       max_spread_pct: 0.18
     exits:
+      trail_pct: 0
+      trim_exits_single: true
       # Synced to DB overrides (2026-10-01): production runs a ride-the-winner
       # posture (0.80 target + two-rung trim ladder), not the original
       # take-25%-and-leave. The 9/16 +422% QQQ winner closed under these rules.
@@ -258,6 +276,8 @@ strategies:
       # Synced to DB override (2026-10-01): production runs the base 0.12.
       max_spread_pct: 0.12
     exits:
+      trail_pct: 0
+      trim_exits_single: true
       # Synced to DB overrides (2026-10-01): same ride-the-winner posture as
       # the other strategies (0.80 target + trim ladder) instead of the
       # original 0.35 take-profit.
@@ -296,6 +316,8 @@ strategies:
       # 0-2 DTE quoted IV isn't comparable to 20-day realized vol.
       max_iv_hv_ratio: 0
     exits:
+      trail_pct: 0
+      trim_exits_single: true
       # Directional day trade: take a solid move, cut a failed break quickly.
       profit_target_pct: 0.50
       # Hybrid stop (2026-11-11): the primary stop is the chart level that
@@ -328,11 +350,18 @@ strategies:
     contract_filters:
       min_dte: 7
       max_dte: 21
-      min_delta: 0.40
-      max_delta: 0.60
+      # Widened 0.40-0.60 -> 0.25-0.45 (2026-12-04): on live Tradier chains the
+      # 0.40-0.60 band had ZERO contracts under the ~$330 per-trade budget that
+      # were also liquid (spread/volume/OI) on any watchlist name, so swing
+      # could never open a trade. 0.25-0.45 yields real options on NVDA, AAPL,
+      # AMZN, SPY and GOOGL. MSFT/META/TSLA/QQQ are still too pricey for this
+      # account size at any swing delta.
+      min_delta: 0.25
+      max_delta: 0.45
       max_spread_pct: 0.12
     exits:
       profit_target_pct: 0.60
+      trim_exits_single: true
       # Tightened 0.40 -> 0.30 (2026-10-26): winners exit ~+26-31% via the
       # trail; 40% stops (filling -41% to -53%) made losers ~1.5x winners.
       stop_loss_pct: 0.30
@@ -376,6 +405,7 @@ strategies:
       max_delta: 0.80
       max_spread_pct: 0.10
     exits:
+      trim_exits_single: true
       profit_target_pct: 1.00
       stop_loss_pct: 0.50
       max_holding_days: 60
@@ -423,11 +453,15 @@ risk:
   max_trades_per_day: 2
 
 contract_filters:
-  # Weekly momentum uses the base filter directly: at least one full calendar
-  # week and no more than two weeks of expiry runway. The old 2-7 DTE window
-  # allowed a daily/weekly signal to buy options expiring in 2-3 days.
-  min_dte: 7
-  max_dte: 14
+  # Weekly momentum uses the base filter directly. Moved 7-14 -> 21-35 DTE
+  # (2026-12-15): a 7-DTE put bleeds theta/gamma against a multi-day thesis and
+  # is stopped out by ordinary bounces (5 of 8 trades since 11-25 stopped out
+  # on a 17%-down NVDA tape). Longer expiries cost more, so the default strategy
+  # has its own budget (strategies.default.limits.max_trade_risk_pct) -- and if
+  # nothing in this window is affordable the bot skips the trade; it never
+  # falls back to a shorter expiry.
+  min_dte: 21
+  max_dte: 35
   # Slightly-OTM (~0.20-0.40) keeps weekly tickets affordable on a small account
   # while retaining directional exposure.
   min_delta: 0.20
@@ -461,10 +495,22 @@ signal:
   # momentum entries; RSI only vetoes blown-out readings (call > rsi_max,
   # put < 100 - rsi_max). rsi_min is unused by momentum in this mode.
   rsi_sanity_only: true
-  # Recovery profile (2026-11-24): SPY and QQQ must provide a unanimous CALL
-  # or PUT on the matching timeframe (daily for default/swing; intraday for
-  # zerodte/strat). A mixed or neutral read blocks the candidate.
+  # Recovery profile (2026-11-24): trades are checked against SPY and QQQ on
+  # the matching timeframe (daily for default/swing; intraday for
+  # zerodte/strat). See index_neutral_ok below for how a neutral read is
+  # treated.
   require_index_confirmation: true
+  # 2026-12-04: a NEUTRAL SPY/QQQ read no longer blocks entries -- only an
+  # index that actively OPPOSES the trade does (e.g. a put while SPY or QQQ is
+  # clearly bullish). Requiring both indexes to agree on every trade meant the
+  # bot could only act when both were decisively trending the same way, which
+  # was false on 4 straight sessions and vetoed every candidate. Set false to
+  # go back to requiring unanimous agreement.
+  index_neutral_ok: true
+  # Weekly-momentum stop distance: this many average daily moves (mean
+  # |close-to-close| over 10 sessions) beyond the entry price. Active where
+  # exits.underlying_stop_enabled is true. 0 disables.
+  momentum_stop_mult: 1.0
   # Quality gates that make entries far pickier (both signals use these):
   #  - price must sit at least this fraction BEYOND the SMA, not just on the
   #    right side of it, so noise around the mean does not trigger a trade.
@@ -545,12 +591,28 @@ exits:
   # production has actually been running with -- the 0.80 target + trim ladder
   # measurably outperformed the old flat 0.30 target (trimmed trades: +$2,190
   # across 8; untrimmed: -$812 across 10).
-  profit_target_pct: 0.80
-  # Cut the loss when the option mid is down this fraction (0.25 = -25%).
-  # Tight stop: high-conviction, small-loss posture for weekly trades.
-  stop_loss_pct: 0.25
-  # Force an exit once the position has been held this many days.
-  max_holding_days: 3
+  # Weekly momentum exits (2026-12-15), tested against the 8 real trades since
+  # 11-25: five were stopped out at -25..-31% on ordinary bounces and then the
+  # put thesis played out (NVDA -7..-12%, SPY -1.7%), while wins were capped by
+  # the first trim closing the single contract at +30%.
+  #  - The primary stop is now volatility-scaled on the UNDERLYING
+  #    (signal.momentum_stop_mult x average daily move). Entry is skipped when
+  #    that level would cost more than the premium backstop below ("structure
+  #    stop too far"), i.e. when the name is too violent for this account.
+  #  - stop_loss_pct is now only the premium BACKSTOP: raised 0.25 -> 0.35.
+  #  - A single contract is no longer closed by the first trim; a trailing stop
+  #    (armed at +30%, 20% give-back from peak) lets a winner run, and
+  #    profit_target_pct is the hard ceiling.
+  profit_target_pct: 1.50
+  # Premium backstop (see above): max loss per trade ~ this x the premium.
+  stop_loss_pct: 0.35
+  underlying_stop_enabled: true
+  trail_activate_pct: 0.30
+  trail_pct: 0.20
+  trim_exits_single: false
+  # Force an exit once the position has been held this many days. 3 -> 7: with
+  # 21-35 DTE contracts there is no reason to cut a working trade at day 3.
+  max_holding_days: 7
   # Also exit if DTE falls to or below this (0 = only force-exit at expiry).
   min_dte_exit: 0
   # Bank profit into strength while the runner rides to the 0.80 target.

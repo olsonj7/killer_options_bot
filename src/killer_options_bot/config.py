@@ -109,6 +109,15 @@ class SignalConfig:
     # Require SPY and QQQ to agree with the trade's direction on the matching
     # timeframe. A mixed or missing index read rejects the candidate.
     require_index_confirmation: bool = False
+    # With index confirmation on: when True, a neutral/undecided SPY/QQQ read
+    # no longer blocks a trade -- only an index that actively OPPOSES the
+    # trade's direction does. False (default) demands both indexes agree.
+    index_neutral_ok: bool = False
+    # Momentum signals: place the trade's invalidation level this many average
+    # daily moves (mean |close-to-close| over 10 sessions) against the entry
+    # price. Volatility-scaled, so a violent name gets room a calm one doesn't.
+    # Requires exits.underlying_stop_enabled to take effect. 0 disables.
+    momentum_stop_mult: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -182,6 +191,11 @@ class ExitConfig:
     #: 0 disables.
     time_stop_minutes: int = 0
     time_stop_min_peak_pct: float = 0.05
+    #: With a single contract there is nothing to scale out of. True (the
+    #: original behaviour) closes the whole position at the first trim rung;
+    #: False ignores trims for single-contract positions so the trailing stop
+    #: and profit target manage the whole position and a winner can run.
+    trim_exits_single: bool = True
 
     @property
     def trailing_enabled(self) -> bool:
@@ -257,6 +271,11 @@ class StrategyConfig:
     #: Directions this strategy may enter. Recovery profiles can temporarily
     #: disable calls or puts without changing the underlying signal code.
     allowed_sides: tuple[Side, ...] = (Side.CALL, Side.PUT)
+    #: Per-trade premium budget for THIS strategy (fraction of the account).
+    #: None falls back to ``risk.max_trade_risk_pct``. Lets a longer-dated
+    #: strategy afford pricier contracts without enlarging every other
+    #: strategy's risk (and sizing).
+    max_trade_risk_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -352,13 +371,15 @@ class Config:
             slippage_frac=self.costs.slippage_frac,
         )
 
-    def contracts_for(self, cost_per_contract: float) -> int:
+    def contracts_for(
+        self, cost_per_contract: float, risk_pct: float | None = None
+    ) -> int:
         """How many contracts to buy for a signal given a per-contract debit.
 
         Returns 1 when sizing is disabled (legacy behaviour). When enabled,
         spends the risk budget on as many contracts as fit, capped by
         ``max_contracts`` and floored at 1 so a signal always takes at least a
-        single contract.
+        single contract. ``risk_pct`` is the strategy's own budget, if any.
         """
         if not self.sizing.enabled:
             return 1
@@ -366,7 +387,7 @@ class Config:
             return 1
         pct = self.sizing.risk_per_trade_pct
         if pct is None:
-            pct = self.risk.max_trade_risk_pct
+            pct = risk_pct if risk_pct is not None else self.risk.max_trade_risk_pct
         budget = self.account_value * pct
         n = int(budget // cost_per_contract)
         n = min(n, self.sizing.max_contracts)
@@ -421,6 +442,19 @@ def _build_filters(d: dict) -> ContractFilters:
     if cfg.min_delta > cfg.max_delta:
         raise ValueError("min_delta must be <= max_delta")
     return cfg
+
+
+def _build_strategy_risk_pct(limits, name: str) -> float | None:
+    """Parse a strategy's optional ``limits.max_trade_risk_pct`` budget."""
+    raw = (limits or {}).get("max_trade_risk_pct")
+    if raw is None:
+        return None
+    pct = float(raw)
+    if not 0 < pct <= 1:
+        raise ValueError(
+            f"strategy '{name}' limits.max_trade_risk_pct must be between 0 and 1"
+        )
+    return pct
 
 
 def _build_sides(raw_sides) -> tuple[Side, ...]:
@@ -530,6 +564,7 @@ def _build_exits(d: dict) -> ExitConfig:
         underlying_stop_buffer_pct=float(d.get("underlying_stop_buffer_pct", 0.0005)),
         time_stop_minutes=int(d.get("time_stop_minutes", 0)),
         time_stop_min_peak_pct=float(d.get("time_stop_min_peak_pct", 0.05)),
+        trim_exits_single=bool(d.get("trim_exits_single", True)),
     )
     if cfg.profit_target_pct <= 0:
         raise ValueError("exits.profit_target_pct must be positive")
@@ -676,7 +711,11 @@ def load_config(
         require_index_confirmation=bool(
             signal.get("require_index_confirmation", False)
         ),
+        index_neutral_ok=bool(signal.get("index_neutral_ok", False)),
+        momentum_stop_mult=float(signal.get("momentum_stop_mult", 0.0)),
     )
+    if signal_cfg.momentum_stop_mult < 0:
+        raise ValueError("signal.momentum_stop_mult must be >= 0")
     if signal_cfg.intraday_interval not in {"1min", "5min", "15min"}:
         raise ValueError(
             "signal.intraday_interval must be one of 1min, 5min, 15min"
@@ -718,6 +757,9 @@ def load_config(
             ),
             conflict_group=default_prof.get("conflict_group"),
             allowed_sides=_build_sides(default_prof.get("allowed_sides")),
+            max_trade_risk_pct=_build_strategy_risk_pct(
+                default_prof.get("limits"), "default"
+            ),
         )
     }
     for name, prof in (raw.get("strategies", {}) or {}).items():
@@ -751,6 +793,7 @@ def load_config(
             skip_midday=skip_midday,
             conflict_group=prof.get("conflict_group"),
             allowed_sides=_build_sides(prof.get("allowed_sides")),
+            max_trade_risk_pct=_build_strategy_risk_pct(prof.get("limits"), name),
         )
 
     if tier and tier.get("strategies") is not None:

@@ -161,6 +161,18 @@ python -m killer_options_bot serve --source tradier --port 9000
   invalid edit is rejected and nothing is saved.
 - **Export CSV:** the "Export CSV" link (or `GET /export.csv`) downloads all
   positions as a spreadsheet-friendly CSV.
+- **Last scan — why no trade?:** for each strategy, a breakdown of where its
+  most recent scan ended (no signal, no affordable contract, rejected by a
+  risk/index gate, allowed) with the reasons. The same compact summary is
+  logged by the run loop and printed by `scan` when nothing fires.
+
+#### Index confirmation
+
+With `signal.require_index_confirmation: true`, a trade is checked against the
+SPY/QQQ read on the matching timeframe. `signal.index_neutral_ok: true` (the
+default in `config.yaml`) lets a neutral read through and vetoes only a trade
+that an index actively opposes; set it to `false` to require both indexes to
+agree with every trade.
 
 #### Login (reach it from your phone)
 
@@ -217,6 +229,13 @@ src/killer_options_bot/
 - Force an exit after 21 holding days
 - Exit once DTE falls to 21 or below (avoid the final expiration zone)
 
+The weekly-momentum strategy (`default`) uses a different exit set (see the
+`exits` block in `config.yaml`): a **volatility-scaled stop on the underlying**
+(`signal.momentum_stop_mult` x the average daily move) with the premium stop as
+a backstop, and a **trailing stop** instead of closing a single contract at the
+first trim, so a winner can run. If the stop the name's volatility requires would
+cost more premium than the backstop allows, the entry is skipped.
+
 
 ## Position sizing & scale-out (see config.yaml `sizing` / `exits.trims`)
 
@@ -245,6 +264,10 @@ as the risk basis, so a scaled-out winner still reports correct R.
 ## Risk rules (defaults, see config.yaml)
 
 - Max 3-5% of account risked per trade
+- A strategy can set its own budget with `strategies.<name>.limits.max_trade_risk_pct`
+  (e.g. the weekly strategy's longer-dated contracts cost more); others use the
+  global `risk.max_trade_risk_pct`. If nothing in a strategy's DTE window fits
+  its budget the bot skips the trade rather than buying a shorter expiry.
 - Reject contracts that cost too much relative to account size
 - 30-60 DTE only
 - Delta ~0.30-0.45

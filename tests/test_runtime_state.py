@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from killer_options_bot.storage import SQLiteStorage
 from killer_options_bot.web import (
     _fmt_age,
+    _render_scan_report,
     _render_status_banner,
     _render_strategy_toggles,
 )
@@ -154,3 +155,19 @@ def test_render_toggles_reflects_state(tmp_path):
 def test_render_toggles_empty_when_no_strategies(tmp_path):
     st = _store(tmp_path)
     assert _render_strategy_toggles(_FakeConfig([]), st) == ""
+
+
+def test_scan_report_panel_shows_saved_summary_escaped(tmp_path):
+    st = _store(tmp_path)
+    st.set_state("scan_summary:default", "default: 9 scanned | no signal 9\n  <b>x</b>")
+    cfg = _FakeConfig([_FakeStrategy("default", "momentum"), _FakeStrategy("swing", "momentum")])
+    html = _render_scan_report(cfg, st)
+    assert "why no trade?" in html
+    assert "default: 9 scanned | no signal 9" in html
+    assert "&lt;b&gt;x&lt;/b&gt;" in html  # report text is HTML-escaped
+    assert "Swing" not in html  # strategies with no report are omitted
+
+
+def test_scan_report_panel_empty_without_reports(tmp_path):
+    st = _store(tmp_path)
+    assert _render_scan_report(_FakeConfig([_FakeStrategy("default", "momentum")]), st) == ""

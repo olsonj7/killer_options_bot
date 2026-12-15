@@ -12,7 +12,7 @@ from killer_options_bot.brokers.mock import MockMarketData
 from killer_options_bot.config import Config, load_config
 from killer_options_bot.models import Candidate
 from killer_options_bot.paper import PaperEngine
-from killer_options_bot.scanner import Scanner
+from killer_options_bot.scanner import Scanner, summarize_scan
 from killer_options_bot.storage import get_storage
 
 
@@ -102,6 +102,10 @@ def cmd_scan(args: argparse.Namespace) -> int:
     candidates = scanner.scan()
     if not candidates:
         print("No signals fired. The picky bot says: no trade today.")
+        for line in summarize_scan(
+            scanner.notes, [s.name for s in config.active_strategies], detail=True
+        ):
+            print(f"  {line}")
         return 0
 
     allowed = [c for c in candidates if c.decision.allowed]
@@ -912,11 +916,24 @@ def run_loop(
                         f"${position.entry_price:.2f} "
                         f"(quality {candidate.quality_score:.2f})"
                     )
+            # Persist a per-strategy "where did this scan end?" report for the
+            # dashboard, and log the compact version so a quiet scan explains
+            # itself in the host logs instead of just "no new entries".
+            for name in scanned:
+                try:
+                    storage.set_state(
+                        f"scan_summary:{name}",
+                        "\n".join(summarize_scan(scanner.notes, [name], detail=True)),
+                    )
+                except Exception:  # pragma: no cover - telemetry only
+                    pass
             if scanned and opened == 0:
                 extra = f" (skipped {skipped})" if skipped else ""
                 if skipped_open_range:
                     extra += " (opening-range guard active)"
                 log(f"[{stamp}] scanned {scanned}: no new entries{extra}")
+                for line in summarize_scan(scanner.notes, scanned):
+                    log(f"[{stamp}]   {line}")
             cycles += 1
             if once:
                 break

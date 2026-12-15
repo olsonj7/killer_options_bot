@@ -194,7 +194,10 @@ class PaperEngine:
         c = candidate.contract
         entry_price = self._entry_price(c)
         if quantity is None:
-            quantity = self.config.contracts_for(entry_price * 100)
+            quantity = self.config.contracts_for(
+                entry_price * 100,
+                strat_cfg.max_trade_risk_pct if strat_cfg else None,
+            )
         position = PaperPosition(
             option_symbol=c.symbol,
             underlying=c.underlying,
@@ -415,6 +418,10 @@ class PaperEngine:
         fib_levels, underlying_last = fib if fib is not None else (None, None)
 
         if orig < 2:
+            if not e.trim_exits_single:
+                # Nothing to scale out of: let the trailing stop / target
+                # manage the whole position so a winner can run.
+                return 0, 0.0
             # Cannot scale OUT of a single contract -- but there's still a
             # trim ladder to honor, so treat the first rung as a full exit
             # instead of silently never trimming at all. Otherwise a

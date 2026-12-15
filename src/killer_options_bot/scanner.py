@@ -29,6 +29,78 @@ class Signal:
     stop_level: float | None = None
 
 
+@dataclass(frozen=True)
+class ScanNote:
+    """What happened to one (strategy, symbol) during a scan.
+
+    ``stage`` is one of: held, midday, no_signal, side_blocked, conflict,
+    no_contract, rejected, allowed.
+    """
+
+    strategy: str
+    symbol: str
+    stage: str
+    detail: str = ""
+
+
+_STAGE_LABELS = (
+    ("allowed", "allowed"),
+    ("rejected", "rejected"),
+    ("no_contract", "no contract"),
+    ("side_blocked", "side not allowed"),
+    ("conflict", "conflict"),
+    ("no_signal", "no signal"),
+    ("held", "already held"),
+    ("midday", "midday skip"),
+)
+
+
+def _signal_category(detail: str) -> str:
+    """Group signal notes ('No edge: last 1.0 vs ...') by their leading label."""
+    head = detail.split(":", 1)[0].strip()
+    return head[:48] or "no signal"
+
+
+def summarize_scan(
+    notes: list[ScanNote], strategies: list[str], detail: bool = False
+) -> list[str]:
+    """Condense scan notes into one line per strategy (plus detail lines).
+
+    The compact line answers "where did this strategy's scan end?" -- e.g.
+    ``default: 9 scanned | rejected 1 | no signal 8 (No edge x5, ...)``.
+    With ``detail`` the symbols that got furthest (rejected / no contract /
+    side blocked) are listed with their reasons.
+    """
+    lines: list[str] = []
+    for name in strategies:
+        mine = [n for n in notes if n.strategy == name]
+        if not mine:
+            continue
+        parts = [f"{name}: {len(mine)} scanned"]
+        for stage, label in _STAGE_LABELS:
+            hits = [n for n in mine if n.stage == stage]
+            if not hits:
+                continue
+            text = f"{label} {len(hits)}"
+            if stage == "no_signal":
+                cats: dict[str, int] = {}
+                for n in hits:
+                    key = _signal_category(n.detail)
+                    cats[key] = cats.get(key, 0) + 1
+                top = sorted(cats.items(), key=lambda kv: -kv[1])[:3]
+                text += " (" + ", ".join(f"{k} x{v}" for k, v in top) + ")"
+            parts.append(text)
+        lines.append(" | ".join(parts))
+        if detail:
+            for stage, label in _STAGE_LABELS:
+                if stage in ("no_signal", "held", "midday"):
+                    continue
+                for n in mine:
+                    if n.stage == stage:
+                        lines.append(f"  {label} {n.symbol}: {n.detail}")
+    return lines
+
+
 def _sma_slope_ok(
     values: list[float], period: int, lookback: int, *, up: bool
 ) -> bool:
@@ -135,6 +207,25 @@ def _rsi_note(r: float, s, up: bool) -> str:
     )
 
 
+def _avg_daily_move(closes: list[float], period: int = 10) -> float | None:
+    """Mean absolute close-to-close change over the last ``period`` sessions."""
+    if len(closes) < period + 1:
+        return None
+    window = closes[-(period + 1):]
+    return sum(abs(window[i] - window[i - 1]) for i in range(1, len(window))) / period
+
+
+def _momentum_stop(quote: Quote, s, side: Side) -> float | None:
+    """Invalidation level ``momentum_stop_mult`` average daily moves against us."""
+    if s.momentum_stop_mult <= 0:
+        return None
+    move = _avg_daily_move(quote.closes)
+    if move is None or move <= 0:
+        return None
+    offset = s.momentum_stop_mult * move
+    return quote.last - offset if side is Side.CALL else quote.last + offset
+
+
 def momentum_signal(quote: Quote, cfg: Config) -> Signal:
     """Very simple momentum gate.
 
@@ -194,6 +285,7 @@ def momentum_signal(quote: Quote, cfg: Config) -> Signal:
             Side.CALL,
             f"Bullish: last {quote.last:.2f} > SMA{s.sma_period} {ma:.2f} "
             f"(+{s.trend_buffer_pct:.1%} buffer), {_rsi_note(r, s, True)}",
+            stop_level=_momentum_stop(quote, s, Side.CALL),
         )
     if (
         quote.last < lower
@@ -220,6 +312,7 @@ def momentum_signal(quote: Quote, cfg: Config) -> Signal:
             Side.PUT,
             f"Bearish: last {quote.last:.2f} < SMA{s.sma_period} {ma:.2f} "
             f"(-{s.trend_buffer_pct:.1%} buffer), {_rsi_note(r, s, False)}",
+            stop_level=_momentum_stop(quote, s, Side.PUT),
         )
     return Signal(
         None,
@@ -667,10 +760,52 @@ def _best_contract(
         if f.min_dte <= c.dte(as_of) <= f.max_dte
         and f.min_delta <= abs(c.delta) <= f.max_delta
     ]
-    pool = in_band or affordable
+    # Prefer in-band contracts that also clear the liquidity filters: picking
+    # purely on delta can land on an illiquid strike that RiskEngine rejects
+    # while a tradable one sits right next to it. If none are liquid, fall
+    # back to the in-band pick so the rejection is logged with its reasons.
+    # Out-of-band contracts are never returned: RiskEngine could only reject
+    # them, and they flood the log with junk (e.g. a 224-DTE, 100%-spread
+    # strike surfaced for a 7-21 DTE strategy).
+    liquid = [
+        c
+        for c in in_band
+        if c.spread_pct <= f.max_spread_pct
+        and c.volume >= f.min_volume
+        and c.open_interest >= f.min_open_interest
+    ]
+    pool = liquid or in_band
     if not pool:
         return None
     return min(pool, key=lambda c: abs(abs(c.delta) - target_delta))
+
+
+def _why_no_contract(
+    contracts: list[OptionContract], cfg: Config, as_of: date
+) -> str:
+    """Explain why ``_best_contract`` found nothing, for the scan report."""
+    f = cfg.filters
+    if not contracts:
+        return "empty option chain"
+    budget = cfg.account_value * cfg.risk.max_trade_risk_pct
+    in_dte = [c for c in contracts if f.min_dte <= c.dte(as_of) <= f.max_dte]
+    in_band = [c for c in in_dte if f.min_delta <= abs(c.delta) <= f.max_delta]
+    if not in_band:
+        return (
+            f"no contract with DTE {f.min_dte}-{f.max_dte} and delta "
+            f"{f.min_delta:g}-{f.max_delta:g} ({len(in_dte)} in DTE window of "
+            f"{len(contracts)})"
+        )
+    cheapest = min(c.cost for c in in_band)
+    if cheapest > budget:
+        return (
+            f"{len(in_band)} in-band contracts, cheapest ${cheapest:.0f} "
+            f"exceeds ${budget:.0f} per-trade budget"
+        )
+    return (
+        f"{len(in_band)} in-band contracts all above the IV/HV ceiling "
+        f"{f.max_iv_hv_ratio:g}x"
+    )
 
 
 #: Entry-signal dispatch by ``StrategyConfig.signal`` name. New signal types
@@ -707,10 +842,24 @@ class Scanner:
         self.data = data
         self.storage = storage
         self.as_of = as_of or date.today()
-        self._index_regime_cache: dict[str, tuple[Side | None, str]] = {}
+        self._index_regime_cache: dict[
+            str, tuple[Side | None, str, list[Side]]
+        ] = {}
+        #: Per (strategy, symbol) outcomes for this scanner's lifetime; the
+        #: run loop turns them into the "why no trade" report.
+        self.notes: list[ScanNote] = []
 
-    def _index_regime(self, *, intraday: bool) -> tuple[Side | None, str]:
-        """SPY/QQQ consensus on the matching timeframe, cached per scan."""
+    def _note(self, strategy: str, symbol: str, stage: str, detail: str = "") -> None:
+        self.notes.append(ScanNote(strategy, symbol, stage, detail))
+
+    def _index_regime(
+        self, *, intraday: bool
+    ) -> tuple[Side | None, str, list[Side]]:
+        """SPY/QQQ consensus on the matching timeframe, cached per scan.
+
+        Returns ``(unanimous side or None, description, directional reads)``;
+        the last item lets callers tell "neutral" from "opposing".
+        """
         key = "intraday" if intraday else "daily"
         if key in self._index_regime_cache:
             return self._index_regime_cache[key]
@@ -734,7 +883,7 @@ class Scanner:
         detail = ", ".join(notes)
         if regime is None:
             detail += "; no unanimous SPY/QQQ direction"
-        result = (regime, detail)
+        result = (regime, detail, sides)
         self._index_regime_cache[key] = result
         return result
 
@@ -756,6 +905,7 @@ class Scanner:
         # the same name, not independent bets. Exit management for open
         # positions runs separately every tick.
         if self.storage.has_open_underlying(symbol):
+            self._note(strategy.name, symbol, "held")
             return None
 
         # Skip the low-volume midday chop window (noon–2 pm ET) when the
@@ -764,11 +914,19 @@ class Scanner:
         if strategy.skip_midday:
             now_et = datetime.now(ZoneInfo("America/New_York"))
             if 12 <= now_et.hour < 14:
+                self._note(strategy.name, symbol, "midday")
                 return None
 
         # A per-strategy view of the config so RiskEngine and contract picking
         # use this strategy's DTE/delta window instead of the base one.
         scfg = replace(self.config, filters=strategy.filters, exits=strategy.exits)
+        if strategy.max_trade_risk_pct is not None:
+            scfg = replace(
+                scfg,
+                risk=replace(
+                    scfg.risk, max_trade_risk_pct=strategy.max_trade_risk_pct
+                ),
+            )
 
         quote = self.data.get_quote(symbol)
         # Intraday strategies (0DTE) need the current session's bars, which the
@@ -797,8 +955,16 @@ class Scanner:
             quote = replace(quote, bars=intraday_bars, daily_bars=daily_bars)
         signal = _signal_for(strategy, quote, scfg)
         if signal.side is None:
+            self._note(strategy.name, symbol, "no_signal", signal.note)
             return None
         if signal.side not in strategy.allowed_sides:
+            self._note(
+                strategy.name,
+                symbol,
+                "side_blocked",
+                f"{signal.side.value} signal but strategy only allows "
+                f"{'/'.join(s.value for s in strategy.allowed_sides)}",
+            )
             return None
 
         # Cadence-mates (e.g. "default" and "weekly_reversion" share a
@@ -811,6 +977,13 @@ class Scanner:
                 if s.conflict_group == strategy.conflict_group
             ]
             if self.storage.has_open_opposite_side(symbol, signal.side, siblings):
+                self._note(
+                    strategy.name,
+                    symbol,
+                    "conflict",
+                    f"{signal.side.value} would oppose an open position in "
+                    f"conflict group '{strategy.conflict_group}'",
+                )
                 return None
 
         chain = self.data.get_option_chain(symbol, signal.side)
@@ -818,6 +991,12 @@ class Scanner:
             chain, scfg, self.as_of, hv=realized_vol(quote.closes, 20)
         )
         if contract is None:
+            self._note(
+                strategy.name,
+                symbol,
+                "no_contract",
+                f"{signal.side.value}: {_why_no_contract(chain, scfg, self.as_of)}",
+            )
             return None
 
         risk = RiskEngine(scfg)
@@ -831,8 +1010,21 @@ class Scanner:
         regime_note = ""
         if scfg.signal.require_index_confirmation:
             intraday = strategy.signal in _INTRADAY_SIGNALS | _BAR_SIGNALS
-            regime, detail = self._index_regime(intraday=intraday)
-            if regime is None:
+            regime, detail, index_sides = self._index_regime(intraday=intraday)
+            if scfg.signal.index_neutral_ok:
+                # Only an index that actively opposes the trade vetoes it;
+                # a neutral (or partly neutral) read lets the trade through.
+                if any(s is not signal.side for s in index_sides):
+                    decision = RiskDecision(
+                        allowed=False,
+                        reasons=[
+                            *decision.reasons,
+                            f"trade {signal.side.value} opposes index regime {detail}",
+                        ],
+                    )
+                else:
+                    regime_note = f"; index regime {detail}"
+            elif regime is None:
                 decision = RiskDecision(
                     allowed=False,
                     reasons=[*decision.reasons, f"index regime unconfirmed: {detail}"],
@@ -881,6 +1073,17 @@ class Scanner:
             quality_score=quality_score,
         )
         candidate_id = self.storage.record_candidate(candidate)
+        c = candidate.contract
+        label = f"{signal.side.value} {c.strike:g} {c.dte(self.as_of)}DTE"
+        if decision.allowed:
+            self._note(strategy.name, symbol, "allowed", label)
+        else:
+            self._note(
+                strategy.name,
+                symbol,
+                "rejected",
+                f"{label}: {'; '.join(decision.reasons)}",
+            )
         return replace(candidate, id=candidate_id)
 
     def scan_symbol(self, symbol: str) -> Candidate | None:

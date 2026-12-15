@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -66,6 +67,29 @@ def _iv_cfg(tmp_path, ratio: float):
             max_iv_hv_ratio=ratio,
         ),
     )
+
+
+def test_best_contract_prefers_liquid_in_band_strike(tmp_path):
+    as_of = date(2026, 1, 5)
+    illiquid = _contract(as_of, delta=0.35, iv=0.30)  # closest to target delta
+    illiquid = replace(illiquid, symbol="ILLIQ", open_interest=100)
+    liquid = replace(_contract(as_of, delta=0.32, iv=0.30), symbol="LIQ")
+    cfg = _iv_cfg(tmp_path, 0.0)
+
+    assert _best_contract([illiquid, liquid], cfg, as_of) is liquid
+    # Nothing liquid: still returns the in-band pick so it gets logged/rejected.
+    assert _best_contract([illiquid], cfg, as_of) is illiquid
+
+
+def test_best_contract_never_falls_back_to_a_shorter_expiry(tmp_path):
+    as_of = date(2026, 1, 5)
+    short = _contract(as_of, delta=0.35, iv=0.30)  # 5 DTE
+    cfg = _iv_cfg(tmp_path, 0.0)
+    longer = replace(cfg, filters=replace(cfg.filters, min_dte=21, max_dte=35))
+
+    assert _best_contract([short], cfg, as_of) is short
+    # Only a 5-DTE contract exists for a 21-35 DTE strategy: no trade.
+    assert _best_contract([short], longer, as_of) is None
 
 
 def test_iv_ceiling_skips_rich_contract(tmp_path):

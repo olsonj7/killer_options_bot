@@ -109,6 +109,7 @@ EDITABLE_FIELDS: list[tuple[str, str, str, str, float, float]] = [
 # Form field names are prefixed: "strategy.<name>.<section>.<key>".
 STRATEGY_EDITABLE_FIELDS: list[tuple[str, str, str, str, float, float]] = [
     ("limits", "max_trades_per_day", "Max trades / day (0 = unlimited)", "int", 0, 50),
+    ("limits", "max_trade_risk_pct", "Max risk / trade (fraction; blank = global)", "float", 0.001, 1.0),
     ("limits", "skip_midday", "Skip midday 12pm\u20132pm ET", "bool", 0, 1),
     ("contract_filters", "min_delta", "Min delta", "float", 0.0, 1.0),
     ("contract_filters", "max_delta", "Max delta", "float", 0.0, 1.0),
@@ -122,6 +123,19 @@ STRATEGY_EDITABLE_FIELDS: list[tuple[str, str, str, str, float, float]] = [
     ("exits", "trim_2_at_pct", "Trim 3 — trigger (fraction, 0=off)", "float", 0.0, 10.0),
     ("exits", "trim_2_fraction", "Trim 3 — sell this fraction", "float", 0.0, 0.99),
 ]
+
+# The numeric per-strategy limits the default (weekly) strategy exposes.
+DEFAULT_LIMIT_FIELDS = [
+    f for f in STRATEGY_EDITABLE_FIELDS if f[0] == "limits" and f[3] != "bool"
+]
+
+
+def _limit_text(strategy, key: str) -> str:
+    """Form value for a strategy limit; blank when unset (None => global)."""
+    if strategy is None:
+        return "0" if key == "max_trades_per_day" else ""
+    value = getattr(strategy, key, None)
+    return "" if value is None else str(value)
 
 
 class Dashboard:
@@ -236,21 +250,28 @@ class Dashboard:
             to_save.append((section, key, value))
 
         # Per-strategy fields: form key = "strategy.<name>.<section>.<key>"
-        default_limit = form.get("strategy.default.limits.max_trades_per_day")
-        if default_limit and default_limit[0].strip() != "":
-            _sec, _key, _lbl, _kind, _lo, _hi = STRATEGY_EDITABLE_FIELDS[0]
+        # The default strategy only exposes its numeric limits here; its
+        # filters/exits are the base sections handled above.
+        for _sec, _key, _lbl, _kind, _lo, _hi in DEFAULT_LIMIT_FIELDS:
+            default_limit = form.get(f"strategy.default.{_sec}.{_key}")
+            if not default_limit or default_limit[0].strip() == "":
+                continue
             try:
-                dval = int(default_limit[0].strip())
+                dval: int | float = (
+                    int(default_limit[0].strip())
+                    if _kind == "int"
+                    else float(default_limit[0].strip())
+                )
             except ValueError:
                 errors.append(f"Weekly Momentum {_lbl}: not a number")
-            else:
-                if not (_lo <= dval <= _hi):
-                    errors.append(
-                        f"Weekly Momentum {_lbl}: must be between {_lo:g} and {_hi:g}"
-                    )
-                else:
-                    raw.setdefault("strategies", {}).setdefault("default", {}).setdefault(_sec, {})[_key] = dval
-                    strat_to_save.append(("default", _sec, _key, dval))
+                continue
+            if not (_lo <= dval <= _hi):
+                errors.append(
+                    f"Weekly Momentum {_lbl}: must be between {_lo:g} and {_hi:g}"
+                )
+                continue
+            raw.setdefault("strategies", {}).setdefault("default", {}).setdefault(_sec, {})[_key] = dval
+            strat_to_save.append(("default", _sec, _key, dval))
         non_default = [s for s in base_config.active_strategies if s.name != "default"]
         for strat in non_default:
             for section, key, label, kind, lo, hi in STRATEGY_EDITABLE_FIELDS:
@@ -977,6 +998,40 @@ def _render_strategy_toggles(config: Config, storage: "BaseStorage") -> str:
     )
 
 
+def _render_scan_report(config: Config, storage: "BaseStorage") -> str:
+    """Per-strategy "where did the last scan end?" report from the run loop.
+
+    Answers "why aren't we getting trades?" without digging through host logs:
+    for each strategy it shows how many symbols had no signal, were rejected,
+    or found no affordable contract, and the reasons for those that got
+    furthest.
+    """
+    blocks = []
+    for s in config.active_strategies:
+        row = storage.get_state_row(f"scan_summary:{s.name}")
+        if row is None or not row[0].strip():
+            continue
+        text, updated_at = row
+        try:
+            when = datetime.fromisoformat(updated_at)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            age = _fmt_age((datetime.now(timezone.utc) - when).total_seconds())
+        except ValueError:
+            age = "?"
+        blocks.append(
+            f"<div class='muted'>{html.escape(_display_strategy_name(s.name))}"
+            f" &middot; {age} ago</div>"
+            f"<pre class='scanreport'>{html.escape(text)}</pre>"
+        )
+    if not blocks:
+        return ""
+    return (
+        "<h2 style='font-size:15px;'>Last scan &mdash; why no trade?</h2>"
+        + "".join(blocks)
+    )
+
+
 def _render_page(
     config: Config,
     storage: "BaseStorage",
@@ -1098,7 +1153,9 @@ def _render_page(
     strategy_pl_html = _render_strategy_pl_bars(closed)
     closed_html = _render_closed_trades(closed)
     status_html = _render_status_banner(storage)
-    toggles_html = _render_strategy_toggles(config, storage)
+    toggles_html = _render_strategy_toggles(config, storage) + _render_scan_report(
+        config, storage
+    )
 
     return f"""<!doctype html>
 <html lang="en">
@@ -1178,6 +1235,9 @@ def _render_page(
   .badge-paper {{ background: #30363d; border: 1px solid #484f58;
                   color: #8b949e; }}
   .oid {{ font-size: 11px; color: #8b949e; }}
+  .scanreport {{ background: #161b22; border: 1px solid #30363d;
+                 border-radius: 6px; padding: 8px 12px; margin: 4px 0 14px;
+                 font-size: 12px; white-space: pre-wrap; overflow-x: auto; }}
   .table-wrap {{ overflow-x: auto; -webkit-overflow-scrolling: touch;
                  border-radius: 8px; margin-bottom: 28px; }}
   .table-wrap table {{ margin-bottom: 0; }}
@@ -1414,8 +1474,8 @@ def _render_config_page(
     # The default strategy's own per-day cap lives under strategies.default.limits
     # (not the base sections above), so it gets the per-strategy field name.
     default_html = _config_fields_html(
-        [STRATEGY_EDITABLE_FIELDS[0]],
-        lambda _s, _k: str(default_strat.max_trades_per_day if default_strat else 0),
+        DEFAULT_LIMIT_FIELDS,
+        lambda _s, k: _limit_text(default_strat, k),
         "strategy.default.",
     ) + default_html
 
@@ -1430,7 +1490,7 @@ def _render_config_page(
 
         def _strat_val(section: str, key: str, _s=strat) -> str:
             if section == "limits":
-                return str(getattr(_s, key, 0))
+                return _limit_text(_s, key)
             if section == "exits":
                 if key.startswith("trim_") and key.endswith("_at_pct"):
                     try:

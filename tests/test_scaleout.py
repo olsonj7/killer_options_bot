@@ -357,6 +357,34 @@ def test_single_contract_closes_fully_on_first_trim(tmp_path):
     assert "trim 1 closed" in result.reason
 
 
+def test_single_contract_rides_when_trim_exits_single_disabled(tmp_path):
+    from dataclasses import replace
+
+    exits = replace(
+        _trim_exits((TrimRule(0.25, 0.5),)),
+        trim_exits_single=False,
+        trail_activate_pct=0.30,
+        trail_pct=0.20,
+        profit_target_pct=1.50,
+    )
+    config = make_config(tmp_path, exits=exits)
+    as_of = date(2026, 1, 1)
+    storage = Storage(config.db_path)
+    pos = _open_position(storage, as_of, entry=1.00, qty=1)
+    data = StubData(as_of, mid=1.50)  # +50%: past the first trim rung
+    engine = PaperEngine(config, data, storage, as_of=as_of)
+
+    # Not closed by the trim rung; the position keeps running.
+    assert not engine.manage_position(pos).closed
+    data.set_mid(1.90)  # new peak +90%
+    assert not engine.manage_position(pos).closed
+    # Gives back >20% from the 1.90 peak -> the trailing stop exits, locking
+    # a gain well beyond the +25% trim level.
+    data.set_mid(1.40)
+    result = engine.manage_position(pos)
+    assert result.closed and "trailing stop" in result.reason
+
+
 # --- Fibonacci extension trims ---------------------------------------------
 
 

@@ -7,6 +7,7 @@ tests so each assertion isolates the price-buffer / slope behaviour.
 
 from __future__ import annotations
 
+import pytest
 from conftest import make_config
 
 from killer_options_bot.config import SignalConfig
@@ -85,6 +86,88 @@ def test_slope_disabled_allows_same_series(tmp_path):
     closes = [104.0, 103.0, 102.0, 101.0, 100.0, 99.0, 100.0, 101.0]
     quote = Quote(symbol="SPY", last=closes[-1], closes=closes)
     assert momentum_signal(quote, cfg).side is Side.CALL
+
+
+def test_momentum_stop_is_volatility_scaled_and_directional(tmp_path):
+    def sig(last, mult, series):
+        # rsi_min=100 always satisfies the put-side "RSI < rsi_min" check.
+        cfg = _cfg(
+            tmp_path, momentum_stop_mult=mult, trend_buffer_pct=0.0, rsi_min=100.0
+        )
+        return momentum_signal(Quote(symbol="SPY", last=last, closes=series), cfg)
+
+    # Rising series -> CALL whose stop sits mult x avg move BELOW the price.
+    up = [100.0 + i * 2.0 for i in range(30)]
+    call = sig(up[-1], 1.5, up)
+    assert call.side is Side.CALL
+    assert call.stop_level == pytest.approx(up[-1] - 1.5 * 2.0)
+
+    # Falling series -> PUT whose stop sits ABOVE the price.
+    down = [200.0 - i * 2.0 for i in range(30)]
+    put = sig(down[-1], 1.0, down)
+    assert put.side is Side.PUT
+    assert put.stop_level == pytest.approx(down[-1] + 2.0)
+
+    # Disabled (0) -> no level, unchanged behaviour.
+    assert sig(up[-1], 0.0, up).stop_level is None
+
+
+def test_momentum_stop_too_far_for_the_premium_rejects_entry(tmp_path):
+    """A stop sized to the name's noise that would cost more premium than the
+    backstop allows is skipped ('structure stop too far'), not traded."""
+    from dataclasses import replace
+    from datetime import date, timedelta
+
+    from killer_options_bot.config import ExitConfig, StrategyConfig
+    from killer_options_bot.models import OptionContract
+    from killer_options_bot.scanner import Scanner
+    from killer_options_bot.storage import Storage
+
+    class Data:
+        def get_quote(self, symbol):
+            closes = [float(v) for v in range(124, 99, -1)]  # steady decline
+            return Quote(symbol=symbol, last=closes[-1], closes=closes)
+
+        def get_option_chain(self, symbol, side):
+            return [
+                OptionContract(
+                    symbol="X", underlying=symbol, side=side, strike=100.0,
+                    expiration=date(2026, 1, 1) + timedelta(days=45),
+                    bid=1.0, ask=1.0, last=1.0, delta=-0.35,
+                    implied_volatility=0.30, volume=500, open_interest=2000,
+                )
+            ]
+
+    base = make_config(
+        tmp_path,
+        account_value=100000.0,
+        signal=SignalConfig(
+            sma_period=5, rsi_period=5, rsi_min=0.0, rsi_max=100.0,
+            rsi_sanity_only=True, momentum_stop_mult=1.0,
+        ),
+    )
+
+    def scan(stop_loss_pct):
+        exits = ExitConfig(
+            profit_target_pct=1.0, stop_loss_pct=stop_loss_pct,
+            max_holding_days=7, min_dte_exit=0, underlying_stop_enabled=True,
+        )
+        strat = StrategyConfig(
+            name="default", signal="momentum", filters=base.filters, exits=exits
+        )
+        cfg = replace(base, exits=exits)
+        scanner = Scanner(cfg, Data(), Storage(tmp_path / f"{stop_loss_pct}.db"),
+                          as_of=date(2026, 1, 1))
+        return scanner.scan_symbol_strategy("AAPL", strat)
+
+    # Stop 1 avg move (1.0) away: est. loss = 1.0 * 0.35 * 1.2 / 1.0 = 42%.
+    too_tight = scan(0.30)
+    assert too_tight is not None and not too_tight.decision.allowed
+    assert any("structure stop" in r for r in too_tight.decision.reasons)
+    assert too_tight.stop_level == pytest.approx(100.0 + 1.0)
+
+    roomy = scan(0.50)
+    assert roomy is not None and roomy.decision.allowed
 
 
 # --- higher-timeframe (weekly) trend alignment -----------------------------

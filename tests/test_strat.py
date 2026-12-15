@@ -206,7 +206,7 @@ def test_mock_bars_are_deterministic():
 def test_scanner_attaches_bars_for_strat_signal(tmp_path):
     """The scanner should fetch OHLC bars and produce a CALL candidate when the
     data source serves a clean displaced 2up with bullish prior-day bias."""
-    cfg = make_config(tmp_path, watchlist=["SPY"])
+    cfg = make_config(tmp_path, watchlist=["SPY"], account_value=100000.0)
 
     class CraftedData(MockMarketData):
         def get_intraday_bars(self, symbol, interval="15min"):
@@ -222,10 +222,11 @@ def test_scanner_attaches_bars_for_strat_signal(tmp_path):
 
     from killer_options_bot.config import StrategyConfig
 
+    # The mock chain's nearest expiries are 4 and 11 DTE.
     strat = StrategyConfig(
         name="strat",
         signal="strat_breakout",
-        filters=replace(cfg.filters, min_dte=0, max_dte=2),
+        filters=replace(cfg.filters, min_dte=4, max_dte=13),
         exits=cfg.exits,
         scan_interval_minutes=5,
     )
