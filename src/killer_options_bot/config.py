@@ -118,6 +118,12 @@ class SignalConfig:
     # price. Volatility-scaled, so a violent name gets room a calm one doesn't.
     # Requires exits.underlying_stop_enabled to take effect. 0 disables.
     momentum_stop_mult: float = 0.0
+    # Momentum PUTs: refuse when price is already more than this many percent
+    # below its SMA. 3 years of daily data (9 names, 1,157 put signals) show
+    # extended puts keep losing -- the underlying bounces -- while fresh
+    # breakdowns near the SMA are the only bucket with a positive expectancy.
+    # 0 disables.
+    put_max_extension_pct: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -713,7 +719,10 @@ def load_config(
         ),
         index_neutral_ok=bool(signal.get("index_neutral_ok", False)),
         momentum_stop_mult=float(signal.get("momentum_stop_mult", 0.0)),
+        put_max_extension_pct=float(signal.get("put_max_extension_pct", 0.0)),
     )
+    if signal_cfg.put_max_extension_pct < 0:
+        raise ValueError("signal.put_max_extension_pct must be >= 0")
     if signal_cfg.momentum_stop_mult < 0:
         raise ValueError("signal.momentum_stop_mult must be >= 0")
     if signal_cfg.intraday_interval not in {"1min", "5min", "15min"}:

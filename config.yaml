@@ -511,6 +511,13 @@ signal:
   # |close-to-close| over 10 sessions) beyond the entry price. Active where
   # exits.underlying_stop_enabled is true. 0 disables.
   momentum_stop_mult: 1.0
+  # 2026-12-18: refuse momentum PUTs more than 3% below the 20-day SMA. The bot
+  # lost on 4 of 5 trades after 12-15 by buying puts at the low of a 3-week
+  # selloff right before a V reversal (SPY +5.4%, NVDA +15% in 3 days). A 3-year
+  # test (9 names, 1,157 put signals) shows the same thing: puts fired 3%+
+  # below the SMA averaged -3.0% / -1.0% / -0.4% in the trade's direction over
+  # 5 days in 2023-24 / 2025 / 2026 (the underlying bounced). 0 disables.
+  put_max_extension_pct: 3.0
   # Quality gates that make entries far pickier (both signals use these):
   #  - price must sit at least this fraction BEYOND the SMA, not just on the
   #    right side of it, so noise around the mean does not trigger a trade.

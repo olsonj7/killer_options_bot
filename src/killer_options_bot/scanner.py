@@ -302,6 +302,13 @@ def momentum_signal(quote: Quote, cfg: Config) -> Signal:
             return Signal(
                 None, f"Bearish setup rejected: price {quote.last:.2f} at support"
             )
+        extension = (ma - quote.last) / ma * 100
+        if s.put_max_extension_pct > 0 and extension > s.put_max_extension_pct:
+            return Signal(
+                None,
+                f"Bearish setup rejected: extended {extension:.1f}% below "
+                f"SMA{s.sma_period} (> {s.put_max_extension_pct:g}%, bounce risk)",
+            )
         if _recent_reversal(quote.closes, s.reversal_streak_days) == "up":
             return Signal(
                 None,

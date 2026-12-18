@@ -170,6 +170,23 @@ def test_momentum_stop_too_far_for_the_premium_rejects_entry(tmp_path):
     assert roomy is not None and roomy.decision.allowed
 
 
+def test_put_extension_cap_blocks_extended_puts_only(tmp_path):
+    def sig(closes, cap):
+        # rsi_min=100 always satisfies the put-side RSI check.
+        cfg = _cfg(tmp_path, rsi_min=100.0, put_max_extension_pct=cap)
+        return momentum_signal(
+            Quote(symbol="SPY", last=closes[-1], closes=closes), cfg
+        )
+
+    extended = [100.0] * 25 + [90.0]  # ~8% below SMA5
+    fresh = [100.0] * 25 + [99.0]  # <1% below SMA5
+
+    blocked = sig(extended, 3.0)
+    assert blocked.side is None and "extended" in blocked.note
+    assert sig(fresh, 3.0).side is Side.PUT
+    assert sig(extended, 0.0).side is Side.PUT  # 0 disables the cap
+
+
 # --- higher-timeframe (weekly) trend alignment -----------------------------
 #
 # Regression coverage for a live QQQ trade: the daily SMA/RSI read was

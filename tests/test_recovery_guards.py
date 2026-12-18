@@ -331,6 +331,7 @@ def test_recovery_yaml_gates_and_ratchet_off():
     # backstop, trailing ride for a single contract.
     default_exits = by_name["default"].exits
     assert config.signal.momentum_stop_mult == 1.0
+    assert config.signal.put_max_extension_pct == 3.0
     assert default_exits.underlying_stop_enabled
     assert default_exits.stop_loss_pct == 0.35
     assert default_exits.trailing_enabled and default_exits.trail_pct == 0.20
