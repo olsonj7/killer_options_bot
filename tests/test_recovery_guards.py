@@ -353,6 +353,9 @@ def test_recovery_yaml_gates_and_ratchet_off():
     assert (by_name["strat"].filters.min_dte, by_name["strat"].filters.max_dte) == (1, 2)
     assert (by_name["swing"].filters.min_dte, by_name["swing"].filters.max_dte) == (7, 21)
     assert (by_name["swing"].filters.min_delta, by_name["swing"].filters.max_delta) == (0.25, 0.45)
+    # Entries above a 3% bid/ask spread lost money across the ledger.
+    for name in ("default", "zerodte", "swing"):
+        assert by_name[name].filters.max_spread_pct == 0.03
     assert all(not strategy.exits.ratchet for strategy in by_name.values())
 
     import yaml

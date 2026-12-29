@@ -141,9 +141,11 @@ strategies:
       max_dte: 1
       min_delta: 0.35
       max_delta: 0.55
-      # 0.18 -> 0.05 (2026-11-17): zerodte entries at <=3% spread won 71% (7),
-      # above 5% they went 0-for-2. The spread is a full round-trip cost.
-      max_spread_pct: 0.05
+      # 0.18 -> 0.05 (2026-11-17) -> 0.03 (2026-12-29). Whole-ledger check
+      # (77 trades): entries at <=3% spread +$1,280 (24/48 wins), above 3%
+      # -$1,652 (7/29); the second half of the ledger is -$1,535 above 3% vs
+      # breakeven at or below it. The spread is paid in full round-trip.
+      max_spread_pct: 0.03
       # 0-1 DTE quoted IV isn't comparable to 20-day realized vol.
       max_iv_hv_ratio: 0
     exits:
@@ -354,7 +356,8 @@ strategies:
       # account size at any swing delta.
       min_delta: 0.25
       max_delta: 0.45
-      max_spread_pct: 0.12
+      # 0.12 -> 0.03 (2026-12-29): see the base max_spread_pct note.
+      max_spread_pct: 0.03
     exits:
       profit_target_pct: 0.60
       trim_exits_single: true
@@ -462,11 +465,12 @@ contract_filters:
   # while retaining directional exposure.
   min_delta: 0.20
   max_delta: 0.40
-  # Reject if (ask - bid) / mid exceeds this fraction. 0.12 -> 0.04
-  # (2026-11-17): this is the cap the "default" strategy actually runs on. Of
-  # its entries, <=3% spread won 70% (n=10) vs 17% above (n=6); the spread is
-  # paid in full round-trip, so at 5%+ it eats a fifth of a +25% target.
-  max_spread_pct: 0.04
+  # Reject if (ask - bid) / mid exceeds this fraction. 0.12 -> 0.04 (2026-11-17)
+  # -> 0.03 (2026-12-29). This is the cap the "default" strategy runs on. Whole
+  # ledger (77 trades): entries at <=3% spread made +$1,280 (24/48 wins); above
+  # 3%, -$1,652 (7/29). It held in both halves of the ledger and in every
+  # strategy with data. The spread is paid in full round-trip.
+  max_spread_pct: 0.03
   min_volume: 100
   min_open_interest: 500
   # Skip contracts whose IV is > 1.5x the stock's 20-day realized vol: the
