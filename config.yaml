@@ -97,14 +97,13 @@ strategies:
     # The base weekly momentum trade. Only its scan cadence is set here; its
     # filters/exits come from the base (tier-adjusted) config sections below.
     scan_interval_minutes: 15
-    # Recovery mode (2026-11-24) kept PUTs only: CALLs were 1/6 (-$350) for this
-    # strategy while PUTs were 9/14 (+$518). Calls re-enabled 2026-12-04
-    # (paper-only forward test) because put-only + a unanimous-bearish index
-    # requirement meant the bot could only trade in clear downtrends and sat
-    # idle through every neutral/up tape. Calls are still gated by the SPY/QQQ
-    # regime check (an opposing index vetoes them), which is the gate the
-    # 11-24 note said to wait for. Re-evaluate after ~20 gated call trades.
-    allowed_sides: [call, put]
+    # 2026-12-18 note on the 12-04 re-enable: it did not work. Whole ledger
+    # (77 trades): CALLs 8/33 wins, -$1,641; PUTs 23/44, +$1,268. Since calls
+    # were re-enabled on 12-04 they are 0/2 (-$196): the AMZN call was RIGHT on
+    # direction (+1.8% in 7 days) yet lost 13% to theta/IV crush on an OTM
+    # strike; the TSLA call was bought right after a +4.5% spike day. Back to
+    # PUTs only.
+    allowed_sides: [put]
     # Shared with "weekly_reversion": both hold for about a week, so the bot
     # must never have one open a PUT while the other holds a CALL (or vice
     # versa) on the same underlying -- that's not a hedge, it's two opposing
@@ -127,12 +126,9 @@ strategies:
     # Uses the INTRADAY momentum signal: a same-day option should be traded off
     # same-day price action, not stale daily closes.
     signal: intraday_momentum
-    # Recovery mode (2026-11-24) kept PUTs only: CALLs were 0/7 (-$619) while
-    # PUTs were 8/11 (+$570) -- but that sample predates the completed-bar +
-    # index-regime gate. Calls re-enabled 2026-12-04 (paper-only forward test)
-    # so the strategy isn't idle in neutral/up tapes; the regime gate vetoes a
-    # call whenever SPY/QQQ lean bearish. Re-evaluate after ~20 gated trades.
-    allowed_sides: [call, put]
+    # Calls re-enabled 2026-12-04, reverted 2026-12-29: the ledger shows CALLs
+    # 8/33 wins (-$1,641) vs PUTs +$1,268 (see "default" above).
+    allowed_sides: [put]
     # Fast-moving, same-day expiry: hunt for entries every couple of minutes.
     scan_interval_minutes: 2
     # Shared with "reversal_0dte": both are same-day/0DTE cadence, so the bot

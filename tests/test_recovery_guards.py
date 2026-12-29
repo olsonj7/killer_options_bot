@@ -321,8 +321,8 @@ def test_recovery_yaml_gates_and_ratchet_off():
     assert config.signal.require_index_confirmation
     assert config.signal.index_neutral_ok
     by_name = {strategy.name: strategy for strategy in config.active_strategies}
-    assert by_name["default"].allowed_sides == (Side.CALL, Side.PUT)
-    assert by_name["zerodte"].allowed_sides == (Side.CALL, Side.PUT)
+    assert by_name["default"].allowed_sides == (Side.PUT,)
+    assert by_name["zerodte"].allowed_sides == (Side.PUT,)
     assert (by_name["default"].filters.min_dte, by_name["default"].filters.max_dte) == (21, 35)
     assert by_name["default"].max_trade_risk_pct == 0.25
     assert by_name["zerodte"].max_trade_risk_pct is None  # keeps the global 15%
